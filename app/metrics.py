@@ -1,5 +1,5 @@
 from sqlalchemy import text
-from db import engine
+from app.db import engine
 
 def compute_metrics():
     with engine.connect() as conn:

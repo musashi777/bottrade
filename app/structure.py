@@ -78,13 +78,39 @@ def compute_risk_management(price, ob_zone, capital, risk_pct, reward_ratio=3.0)
         "potential_gain": round(total_risk_amount * reward_ratio, 2)
     }
 
+def detect_fvg(df: pd.DataFrame):
+    """Détecte les déséquilibres de prix (Fair Value Gaps)."""
+    if df.empty or len(df) < 5:
+        return []
+    
+    fvgs = []
+    for i in range(len(df) - 3, 1, -1):
+        # FVG Haussier (Trou entre le haut de bougie 1 et le bas de bougie 3)
+        if df['low'].iloc[i] > df['high'].iloc[i-2]:
+            fvgs.append({
+                "type": "bullish",
+                "top": df['low'].iloc[i],
+                "bottom": df['high'].iloc[i-2],
+                "status": "gap"
+            })
+        # FVG Baissier (Trou entre le bas de bougie 1 et le haut de bougie 3)
+        elif df['high'].iloc[i] < df['low'].iloc[i-2]:
+            fvgs.append({
+                "type": "bearish",
+                "top": df['low'].iloc[i-2],
+                "bottom": df['high'].iloc[i],
+                "status": "gap"
+            })
+        if len(fvgs) >= 3: break
+    return fvgs
+
 def compute_smc_score(context):
     score = 0
     if "uptrend" in context.get("htf_trend", ""): score += 1.5
     if "uptrend" in context.get("ltf_trend", ""): score += 1.5
-    if context.get("bos") == "bullish_bos": score += 3
-    if context.get("near_ob"): score += 4
-    elif context.get("pullback"): score += 2
+    if context.get("bos") == "bullish_bos": score += 2
+    if context.get("near_ob"): score += 3
+    if context.get("near_fvg"): score += 2 # Nouveau critère FVG
     return round(min(score, 10), 1)
 
 def structure_validation(df_ltf, df_htf, signal):
@@ -95,26 +121,24 @@ def structure_validation(df_ltf, df_htf, signal):
     htf_trend = detect_trend(df_htf)
     ltf_trend = detect_trend(df_ltf)
     bos = detect_bos(df_ltf)
-    pullback = detect_pullback(df_ltf)
     obs = detect_order_blocks(df_ltf)
+    fvgs = detect_fvg(df_ltf)
     
     last_price = df_ltf['close'].iloc[-1]
-    near_ob = False
-    for ob in obs:
-        if ob['type'] == "bullish" and direction == "long":
-            if ob['bottom'] * 0.999 <= last_price <= ob['top'] * 1.001:
-                near_ob = True
-        elif ob['type'] == "bearish" and direction == "short":
-            if ob['bottom'] * 0.999 <= last_price <= ob['top'] * 1.001:
-                near_ob = True
+    
+    # Check Proximité OB
+    near_ob = any(o['type'] == ("bullish" if direction == "long" else "bearish") and (o['bottom']*0.999 <= last_price <= o['top']*1.001) for o in obs)
+    
+    # Check Proximité FVG (Le prix "aspire" vers le gap)
+    near_fvg = any(f['type'] == ("bullish" if direction == "long" else "bearish") and (f['bottom']*0.999 <= last_price <= f['top']*1.001) for f in fvgs)
 
     context = {
         "htf_trend": str(htf_trend),
         "ltf_trend": str(ltf_trend),
         "bos": str(bos) if bos else None,
-        "pullback": bool(pullback),
         "near_ob": bool(near_ob),
-        "active_zones": int(len(obs))
+        "near_fvg": bool(near_fvg),
+        "active_zones": int(len(obs) + len(fvgs))
     }
     
     score = compute_smc_score(context)
