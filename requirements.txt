@@ -1,0 +1,11 @@
+pandas
+sqlalchemy
+psycopg2-binary
+streamlit
+requests
+fastapi
+uvicorn
+python-multipart
+yfinance
+plotly
+fpdf2

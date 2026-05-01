@@ -1,0 +1,6 @@
+date,asset,session,direction,score,rr,result_r,profit
+2023-10-01,BTC/USDT,London,Long,8.5,2.0,1.0,200.0
+2023-10-01,ETH/USDT,New York,Short,7.2,1.5,-1.0,-150.0
+2023-10-02,BTC/USDT,London,Long,9.0,3.0,3.0,600.0
+2023-10-02,SOL/USDT,New York,Long,6.5,2.0,0.0,0.0
+2023-10-03,ETH/USDT,London,Short,8.0,2.5,2.5,500.0
