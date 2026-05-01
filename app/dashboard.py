@@ -198,7 +198,8 @@ def create_pdf_report(df):
         pdf.cell(30, 10, str(row['rr']), border=1)
         pdf.ln()
         
-    return pdf.output()
+    # Crucial : convertir bytearray en bytes pour Streamlit
+    return bytes(pdf.output())
 
 with tab_history:
     st.subheader("Historique des Signaux et Trades")
