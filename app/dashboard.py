@@ -63,111 +63,17 @@ def plot_market_structure(df, obs, risk_data=None):
     )
     return fig
 
-# --- HEADER ---
-st.title("🛡️ Quant Desk Secure")
-st.caption("Système de Recherche et d'Analyse SMC Institutionnel")
-
-# --- NAVIGATION PAR ONGLETS ---
-tab_desk, tab_analytics, tab_history = st.tabs(["🚀 Live Desk", "📊 Analytics", "📋 Journal"])
-
-with tab_desk:
-    col_input, col_chart = st.columns([1, 3])
-    
-    with col_input:
-        st.subheader("1. Recherche")
-        symbol = st.text_input("Symbole", "BTC-USD")
-        direction = st.selectbox("Direction", ["long", "short"])
-        
-        st.subheader("2. Paramètres de Risque")
-        capital = st.number_input("Capital (€)", value=1000.0, step=100.0)
-        risk_pct = st.slider("Risque par trade (%)", 0.1, 5.0, 1.0)
-        rr_target = st.number_input("Objectif R:R", value=3.0, step=0.5)
-        
-        if st.button("Lancer l'Analyse & Calcul", use_container_width=True):
-            with st.spinner("Analyse en cours..."):
-                df_htf = fetch_ohlc(symbol=symbol, timeframe="H1", limit=100)
-                df_ltf = fetch_ohlc(symbol=symbol, timeframe="M5", limit=100)
-                
-                if not df_ltf.empty:
-                    valid, context = structure_validation(df_ltf, df_htf, {"direction": direction})
-                    obs = detect_order_blocks(df_ltf)
-                    
-                    # Calcul du Risk Management si on est près d'un OB
-                    risk_info = None
-                    if obs:
-                        current_price = df_ltf['close'].iloc[-1]
-                        # On prend l'OB le plus proche de la direction
-                        target_ob = next((ob for ob in obs if ob['type'] == ("bullish" if direction == "long" else "bearish")), None)
-                        if target_ob:
-                            risk_info = compute_risk_management(current_price, target_ob, capital, risk_pct, rr_target)
-
-                    st.session_state['last_analysis'] = {
-                        "symbol": symbol, "df": df_ltf, "obs": obs,
-                        "valid": valid, "context": context, "direction": direction,
-                        "risk": risk_info, "capital": capital
-                    }
-                else:
-                    st.error("Données introuvables.")
-
-    if 'last_analysis' in st.session_state:
-        ans = st.session_state['last_analysis']
-        with col_chart:
-            fig = plot_market_structure(ans['df'], ans['obs'], ans['risk'])
-            st.plotly_chart(fig, use_container_width=True)
-            
-            # --- PANEL DE RÉSULTATS ---
-            r_col1, r_col2, r_col3 = st.columns(3)
-            r_col1.metric("Score Probabilité", f"{ans['context']['probability_score']}/10")
-            
-            if ans['risk']:
-                r_col2.metric("Taille Position (Lots)", f"{ans['risk']['position_size']}", help="Quantité exacte à acheter/vendre")
-                r_col3.metric("Risque Réel (€)", f"{ans['risk']['risk_amount']}€")
-                
-                st.markdown(f"""
-                <div class='risk-panel'>
-                <h4>📊 Plan d'Exécution Réel</h4>
-                <ul>
-                    <li><b>Entrée :</b> {ans['df']['close'].iloc[-1]:.2f}</li>
-                    <li><b>Stop Loss :</b> {ans['risk']['sl_price']:.2f}</li>
-                    <li><b>Take Profit :</b> {ans['risk']['tp_price']:.2f}</li>
-                    <li><b>Profit Potentiel :</b> <span style='color: #00ff00;'>+{ans['risk']['potential_gain']}€</span></li>
-                </ul>
-                </div>
-                """, unsafe_allow_html=True)
-                
-                if st.button("Confirmer et Log ce Trade", use_container_width=True):
-                    new_trade = {
-                        "trade_id": generate_id({"date": pd.Timestamp.now(), "asset": ans['symbol'], "direction": ans['direction'], "profit": 0.0}),
-                        "date": str(pd.Timestamp.now()),
-                        "asset": ans['symbol'],
-                        "session": "MANUAL_RISK",
-                        "direction": ans['direction'],
-                        "score": ans['context']['probability_score'],
-                        "rr": rr_target,
-                        "result_r": 0.0,
-                        "profit": 0.0 # Sera mis à jour manuellement plus tard
-                    }
-                    with engine.begin() as conn:
-                        conn.execute(insert(trades).values(new_trade).on_conflict_do_nothing())
-                    st.toast("Trade enregistré avec les paramètres de risque !")
-            else:
-                st.warning("⚠️ Aucun Order Block trouvé pour calculer le risque. Attendez un meilleur setup.")
-
-with tab_analytics:
-    # (Logique analytics inchangée, toujours fonctionnelle)
-    try:
-        winrate, pf = compute_metrics()
-        a_col1, a_col2 = st.columns(2)
-        a_col1.metric("Winrate", f"{winrate:.2%}")
-        a_col2.metric("Profit Factor", f"{pf:.2f}")
-        df_perf = pd.read_sql("SELECT profit, date FROM trades ORDER BY date", engine)
-        if not df_perf.empty:
-            df_perf["equity"] = df_perf["profit"].cumsum()
-            st.line_chart(df_perf, x="date", y="equity")
-    except Exception as e: st.error(f"Erreur : {e}")
-
 from fpdf import FPDF
 import io
+from sqlalchemy import text as sql_text
+
+def normalize_asset(symbol):
+    """Unifie BTC-USD, BTC/USDT, BTCUSD en BTC/USD."""
+    clean = symbol.replace("-", "").replace("/", "").replace("=X", "")
+    if clean.startswith("BTC"): return "BTC/USD"
+    if clean.startswith("ETH"): return "ETH/USD"
+    if clean.startswith("SOL"): return "SOL/USD"
+    return symbol.upper()
 
 def create_pdf_report(df):
     pdf = FPDF()
@@ -191,30 +97,104 @@ def create_pdf_report(df):
     pdf.set_font("Arial", "", 9)
     for _, row in df.iterrows():
         pdf.cell(40, 10, str(row['date'])[:16], border=1)
-        pdf.cell(30, 10, str(row['asset']), border=1)
+        pdf.cell(30, 10, normalize_asset(str(row['asset'])), border=1)
         pdf.cell(30, 10, str(row['direction']), border=1)
         pdf.cell(30, 10, str(row['score']), border=1)
         pdf.cell(30, 10, f"{row['profit']:.2f}", border=1)
         pdf.cell(30, 10, str(row['rr']), border=1)
         pdf.ln()
         
-    # Crucial : convertir bytearray en bytes pour Streamlit
     return bytes(pdf.output())
 
+# --- HEADER ---
+st.title("🛡️ Quant Desk Secure")
+st.caption("Système de Recherche et d'Analyse SMC Institutionnel")
+
+# --- NAVIGATION PAR ONGLETS ---
+tab_desk, tab_analytics, tab_history = st.tabs(["🚀 Live Desk", "📊 Analytics", "📋 Journal"])
+
+with tab_desk:
+    # (Garder la logique Live Desk intacte)
+    col_input, col_chart = st.columns([1, 3])
+    with col_input:
+        st.subheader("1. Recherche")
+        symbol = st.text_input("Symbole", "BTC-USD")
+        direction = st.selectbox("Direction", ["long", "short"])
+        st.subheader("2. Paramètres de Risque")
+        capital = st.number_input("Capital (€)", value=1000.0, step=100.0)
+        risk_pct = st.slider("Risque par trade (%)", 0.1, 5.0, 1.0)
+        rr_target = st.number_input("Objectif R:R", value=3.0, step=0.5)
+        
+        if st.button("Lancer l'Analyse & Calcul", use_container_width=True):
+            with st.spinner("Analyse en cours..."):
+                df_htf = fetch_ohlc(symbol=symbol, timeframe="H1", limit=100)
+                df_ltf = fetch_ohlc(symbol=symbol, timeframe="M5", limit=100)
+                if not df_ltf.empty:
+                    valid, context = structure_validation(df_ltf, df_htf, {"direction": direction})
+                    obs = detect_order_blocks(df_ltf)
+                    risk_info = None
+                    if obs:
+                        current_price = df_ltf['close'].iloc[-1]
+                        target_ob = next((ob for ob in obs if ob['type'] == ("bullish" if direction == "long" else "bearish")), None)
+                        if target_ob:
+                            risk_info = compute_risk_management(current_price, target_ob, capital, risk_pct, rr_target)
+                    st.session_state['last_analysis'] = {"symbol": symbol, "df": df_ltf, "obs": obs, "valid": valid, "context": context, "direction": direction, "risk": risk_info, "capital": capital}
+
+    if 'last_analysis' in st.session_state:
+        ans = st.session_state['last_analysis']
+        with col_chart:
+            fig = plot_market_structure(ans['df'], ans['obs'], ans['risk'])
+            st.plotly_chart(fig, use_container_width=True)
+            r_col1, r_col2, r_col3 = st.columns(3)
+            r_col1.metric("Score Probabilité", f"{ans['context']['probability_score']}/10")
+            if ans['risk']:
+                r_col2.metric("Taille Position", f"{ans['risk']['position_size']}")
+                r_col3.metric("Risque Réel (€)", f"{ans['risk']['risk_amount']}€")
+                if st.button("Confirmer et Log ce Trade", use_container_width=True):
+                    new_trade = {"trade_id": generate_id({"date": pd.Timestamp.now(), "asset": normalize_asset(ans['symbol']), "direction": ans['direction'], "profit": 0.0}), "date": str(pd.Timestamp.now()), "asset": normalize_asset(ans['symbol']), "session": "MANUAL_RISK", "direction": ans['direction'], "score": ans['context']['probability_score'], "rr": rr_target, "result_r": 0.0, "profit": 0.0}
+                    with engine.begin() as conn: conn.execute(insert(trades).values(new_trade).on_conflict_do_nothing())
+                    st.toast("Trade enregistré !")
+
+with tab_analytics:
+    try:
+        winrate, pf, expectancy = compute_metrics()
+        a_col1, a_col2, a_col3 = st.columns(3)
+        a_col1.metric("Winrate", f"{winrate:.2%}")
+        a_col2.metric("Profit Factor", f"{pf:.2f}")
+        a_col3.metric("Espérance (€)", f"{expectancy:.2f}€", help="Gain moyen attendu par trade")
+        
+        # Filtre de date pour corriger l'incohérence temporelle
+        st.divider()
+        st.subheader("Courbe d'Equity")
+        df_perf = pd.read_sql("SELECT profit, date FROM trades ORDER BY date", engine)
+        if not df_perf.empty:
+            df_perf["date"] = pd.to_datetime(df_perf["date"])
+            start_date = st.date_input("Du", value=df_perf["date"].min())
+            end_date = st.date_input("Au", value=df_perf["date"].max())
+            mask = (df_perf["date"] >= pd.Timestamp(start_date)) & (df_perf["date"] <= pd.Timestamp(end_date))
+            filtered_df = df_perf.loc[mask].copy()
+            filtered_df["equity"] = filtered_df["profit"].cumsum()
+            st.line_chart(filtered_df, x="date", y="equity")
+    except Exception as e: st.error(f"Erreur : {e}")
+
 with tab_history:
-    st.subheader("Historique des Signaux et Trades")
+    st.subheader("Gestion des Positions")
     df_history = pd.read_sql("SELECT * FROM trades ORDER BY date DESC", engine)
     
     if not df_history.empty:
-        # Bouton d'export PDF
+        # Mise à jour des profits (Corriger les 0.00)
+        with st.expander("📝 Clôturer un Trade / Modifier Profit"):
+            trade_to_update = st.selectbox("Sélectionner le trade", df_history["trade_id"])
+            new_profit = st.number_input("Nouveau Profit (€)", value=0.0)
+            if st.button("Mettre à jour le profit"):
+                with engine.begin() as conn:
+                    conn.execute(sql_text("UPDATE trades SET profit = :p WHERE trade_id = :id"), {"p": new_profit, "id": trade_to_update})
+                st.success("Profit mis à jour ! Rafraîchissez pour voir les stats.")
+                st.rerun()
+
         pdf_bytes = create_pdf_report(df_history)
-        st.download_button(
-            label="📥 Exporter le Journal en PDF",
-            data=pdf_bytes,
-            file_name="trading_journal.pdf",
-            mime="application/pdf",
-            use_container_width=True
-        )
+        st.download_button(label="📥 Exporter le Journal Audité (PDF)", data=pdf_bytes, file_name="trading_audit.pdf", mime="application/pdf", use_container_width=True)
+        
+        # Affichage avec normalisation visuelle
+        df_history['asset'] = df_history['asset'].apply(normalize_asset)
         st.dataframe(df_history, use_container_width=True)
-    else:
-        st.info("Aucun trade à exporter.")
