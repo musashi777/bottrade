@@ -1,1 +1,3 @@
 node_modules/\n__pycache__/\n.env\npgdata/\n*.pem\n.htpasswd
+.coverage
+__pycache__/

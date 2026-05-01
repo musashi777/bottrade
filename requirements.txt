@@ -9,3 +9,6 @@ python-multipart
 yfinance
 plotly
 fpdf2
+pytest
+pytest-cov
+httpx
